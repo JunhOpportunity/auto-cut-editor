@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>auto-cut · 컷 검토</title>
+  <link rel="stylesheet" href="/review.css">
+  <script src="/review.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="auto-cut 검토 홈"><span class="brand-mark" aria-hidden="true"><i></i><i></i></span>auto<span class="brand-dash">-</span>cut</a>
+    <span class="header-divider" aria-hidden="true"></span>
+    <span class="top-label">컷 검토</span>
+    <button id="export" class="small-button export-button" disabled>캡컷으로 내보내기</button>
+    <label class="project-control">프로젝트<select id="project-picker" aria-label="검토할 프로젝트"></select></label>
+  </header>
+
+  <main>
+    <section class="workspace-heading" aria-labelledby="project-title">
+      <div><h1 id="project-title">프로젝트 불러오는 중</h1><p id="project-subtitle"></p></div>
+      <div class="progress-set"><span id="progress-text">0 / 0 판정</span><progress id="progress" value="0" max="1"></progress></div>
+    </section>
+
+    <section class="panel workflow" aria-label="편집 작업">
+      <label>원본 MP4 <input id="upload-video" type="file" accept="video/mp4,.mp4"></label>
+      <button id="start-upload" class="small-button">영상 업로드 후 1차 컷편집</button>
+      <span id="upload-status" role="status"></span>
+      <div>
+        <button id="start-captions" class="small-button" disabled>캡션 검토</button>
+        <span id="caption-status" role="status"></span>
+        <a id="caption-download" hidden>수정 자막 SRT 내려받기</a>
+        <button id="caption-export" class="small-button" hidden disabled title="저장한 수정으로 새 캡컷 프로젝트 만들기">캡컷에 적용</button>
+        <span id="caption-export-status" role="status"></span>
+      </div>
+      <p>캡컷에서 자동 자막을 생성하고 저장한 뒤 누르면 캡컷 자막을 불러옵니다. 자막이 없으면 현재 확정 컷에서 생성합니다.</p>
+      <div id="caption-batch-actions" class="caption-batch-actions" hidden>
+        <label><input id="caption-select-all" type="checkbox"> 적용할 수 있는 줄 모두 선택</label>
+        <button id="caption-apply-selected" class="small-button">선택한 제안 적용</button>
+        <button id="caption-apply-all" class="small-button">전체 제안 적용</button>
+        <span id="caption-batch-status" role="status"></span>
+      </div>
+      <div id="caption-review" hidden></div>
+    </section>
+
+    <div id="analysis-coverage" class="notice" hidden></div>
+    <div id="export-status" class="export-status" role="status" hidden></div>
+    <div id="fatal" class="notice" role="alert" hidden></div>
+
+    <section class="panel source-timeline" id="source-timeline" aria-labelledby="source-timeline-title" hidden>
+      <div class="timeline-heading">
+        <div><h2 id="source-timeline-title">원본 전체 타임라인</h2><p id="timeline-durations"></p></div>
+        <strong id="timeline-reduction"></strong>
+      </div>
+      <div class="timeline-track" id="timeline-track">
+        <div id="timeline-spans" aria-hidden="true"></div>
+        <span id="timeline-playhead" aria-hidden="true"></span>
+        <input id="timeline-scrubber" type="range" value="0" min="0" max="1" step="0.1" aria-label="원본 전체 영상 탐색">
+      </div>
+      <div class="timeline-ticks" id="timeline-ticks" aria-hidden="true"></div>
+      <div class="timeline-footer">
+        <div class="legend"><span><i class="legend-used"></i>내보낼 구간</span><span><i class="legend-cut"></i>제외 구간</span></div>
+        <span id="timeline-position"></span>
+      </div>
+    </section>
+
+    <div class="review-workspace">
+      <aside class="queue panel" aria-labelledby="queue-title">
+        <div class="queue-heading">
+          <div><h2 id="queue-title">검토 대기열</h2><p id="queue-stats"></p></div>
+          <button class="small-button" id="play-priority"><span aria-hidden="true">▶</span> 우선순위 재생</button>
+        </div>
+        <div class="queue-filters">
+          <div class="tokens" id="standard-filters" aria-label="대기열 필터">
+            <button data-filter="all" aria-pressed="true">전체</button>
+            <button data-filter="priority" aria-pressed="false">높은 우선순위</button>
+            <button data-filter="exclude" aria-pressed="false">제외 후보</button>
+          </div>
+          <div class="tokens" id="feedback-filters" aria-label="편집 차이 필터" hidden>
+            <button data-filter="all" aria-pressed="true">전체</button>
+            <button data-filter="manual_only" aria-pressed="false">자동 누락</button>
+            <button data-filter="uncertain" aria-pressed="false">판정 애매</button>
+            <button data-filter="boundary_difference" aria-pressed="false">경계 차이</button>
+            <button data-filter="model_only" aria-pressed="false">자동만 포함</button>
+            <button data-filter="independent_omitted" aria-pressed="false" hidden>독립 교전</button>
+            <button data-filter="policy_loss" aria-pressed="false">패배 정책</button>
+          </div>
+          <label class="pending-filter"><input type="checkbox" id="pending-only"> 미판정</label>
+        </div>
+        <ol id="queue-list" class="queue-list"></ol>
+      </aside>
+
+      <section class="stage" aria-labelledby="selected-title">
+        <div class="stage-header">
+          <div class="selected-head">
+            <span class="chip" id="selected-group"></span>
+            <h2 id="selected-title">검토할 구간을 선택하세요</h2>
+            <span id="selected-duration" class="muted"></span>
+          </div>
+          <div class="navigation">
+            <button class="icon-button" id="previous" aria-label="이전 장면" title="이전 장면 (J)">‹</button>
+            <button class="icon-button" id="next" aria-label="다음 장면" title="다음 장면">›</button>
+          </div>
+        </div>
+
+        <div class="player-wrap">
+          <video id="video" preload="metadata" playsinline controls></video>
+          <div class="video-fallback" id="player-message" hidden role="status"></div>
+        </div>
+        <div class="playback-row">
+          <div class="playback-modes" aria-label="재생 범위">
+            <button id="mode-source" aria-pressed="true">앞뒤 문맥</button>
+            <button id="mode-exact" aria-pressed="false">후보만</button>
+            <button id="mode-model" aria-pressed="false" hidden>모델 추천 구간만</button>
+            <button id="mode-capcut" aria-pressed="false">캡컷 사용 구간만</button>
+            <button type="button" id="playback-speed" aria-label="재생 속도 변경" aria-keyshortcuts="L" title="L · 1× → 2× → 4×">1×</button>
+          </div>
+          <div id="reasons" class="reason-list"></div>
+        </div>
+
+        <div class="context-row">
+          <button id="extend-before" class="small-button">← 앞 10초 더</button>
+          <div class="context-timeline">
+            <span id="context-range"></span>
+            <div id="context-bar" class="cut-bar" role="img" aria-label="문맥 재생 범위에서 실제 판정 구간"></div>
+          </div>
+          <button id="extend-after" class="small-button">뒤 10초 더 →</button>
+        </div>
+        <div class="detail-grid">
+          <section class="panel detail comparison" aria-labelledby="comparison-title">
+            <div class="detail-heading">
+              <h3 id="comparison-title">캡컷 비교</h3>
+              <span id="capcut-ratio" class="metric"></span>
+            </div>
+            <p id="capcut-detail"></p>
+            <p id="model-detail" hidden></p>
+            <div id="cut-bar" class="cut-bar" role="img" aria-label="원본 구간 안에서 캡컷이 사용한 부분"></div>
+            <div class="legend"><span><i class="legend-used"></i>캡컷 사용</span><span><i class="legend-cut"></i>캡컷 제외</span></div>
+          </section>
+          <section class="panel detail decisions" aria-labelledby="decision-title">
+            <div class="detail-heading">
+              <h3 id="decision-title">내 판정</h3><span id="save-status" class="muted" role="status"></span>
+            </div>
+            <p id="decision-help">선택한 구간의 판정을 저장합니다.</p>
+            <div class="actions">
+              <button id="keep" class="decision keep"><span>남기기</span><kbd>K</kbd></button>
+              <button id="cut" class="decision cut"><span>자르기</span><kbd>C</kbd></button>
+              <button id="boundary" class="small-button" aria-expanded="false" aria-controls="boundary-editor">앞뒤 경계만 조정</button>
+              <button id="budget-preview-button" class="small-button" hidden>같은 길이로 살리기</button>
+              <button id="clear" class="clear-button" title="이 구간의 판정 지우기">초기화</button>
+            </div>
+            <form id="boundary-editor" class="boundary-editor" hidden>
+              <div class="boundary-fields">
+                <label>새 시작 <input id="boundary-start" required aria-label="새 시작 시각" placeholder="00:00:00.000"></label>
+                <button class="clear-button" type="button" id="boundary-from-player">현재 시각 사용</button>
+                <label>새 끝 <input id="boundary-end" required aria-label="새 끝 시각" placeholder="00:00:00.000"></label>
+                <button class="clear-button" type="button" id="boundary-to-player">현재 시각 사용</button>
+              </div>
+              <p id="boundary-status" role="status"></p>
+              <div class="actions">
+                <button class="small-button" type="button" id="boundary-preview">조정 범위 재생</button>
+                <button class="small-button" type="submit" id="boundary-save">경계 판정 저장</button>
+              </div>
+            </form>
+            <a class="training-label-link" id="training-label-link" hidden>장면 판정 JSON</a>
+          </section>
+        </div>
+        <section class="panel detail budget-panel" id="budget-panel" aria-labelledby="budget-title" hidden>
+          <div class="detail-heading">
+            <h3 id="budget-title">같은 길이로 교체</h3>
+            <button class="clear-button" id="budget-close">닫기</button>
+          </div>
+          <p id="budget-status" role="status"></p>
+          <div id="budget-changes" class="budget-columns" hidden>
+            <div><h4 id="budget-added-title">추가</h4><ul id="budget-added"></ul></div>
+            <div><h4 id="budget-removed-title">제외</h4><ul id="budget-removed"></ul></div>
+          </div>
+          <button class="small-button" id="budget-export" hidden>이 교체안으로 캡컷 초안 만들기</button>
+        </section>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
