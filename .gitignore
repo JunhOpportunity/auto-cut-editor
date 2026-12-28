@@ -1,0 +1,37 @@
+.build/
+__pycache__/
+.venv/
+output/
+.DS_Store
+
+
+# Local input, generated data and editor state
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.m4a
+*.mp3
+*.wav
+*.srt
+*.vtt
+*.bin
+*.gguf
+*.safetensors
+*.onnx
+draft_info.json*
+draft_content.json*
+draft_meta_info.json*
+root_meta_info.json*
+caption-fixes.json
+caption-cache.json
+caption-review.json
+review-decisions.json
+
+# Local credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.key
