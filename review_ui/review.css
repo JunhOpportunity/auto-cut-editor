@@ -182,3 +182,16 @@ kbd { font: 10px ui-monospace, monospace; opacity: .75; padding: 2px 3px; border
 .caption-batch-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .caption-row > label { justify-self: start; }
 .caption-options button[aria-pressed="true"] { outline: 1px solid currentColor; }
+
+.review-metrics { margin-bottom: 12px; padding: 14px 16px; }
+.metrics-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.metrics-heading h2 { margin: 0; font-size: 1rem; }
+.review-metrics dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px 14px; margin: 12px 0 8px; }
+.review-metrics dl div { border-top: 1px solid var(--border); padding-top: 7px; }
+.review-metrics dt { font-size: .78rem; }
+.review-metrics dd { margin: 4px 0 0; font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+#metrics-note { margin: 0; }
+.queue-evidence { display: block; margin-top: 3px; font-size: .77rem; color: var(--muted); }
+.clip-evidence { padding: 10px 14px; }
+.clip-evidence h3 { margin: 0 0 5px; font-size: .85rem; }
+.clip-evidence ul { margin: 0; padding-left: 18px; font-size: .82rem; }

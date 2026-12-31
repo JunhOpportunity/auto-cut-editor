@@ -15,12 +15,14 @@ const feedbackKinds = {
 };
 
 function reviewKind(item) {
+  if (item.reasons.includes("loss_review")) return "패배 경기 검토";
   const label = feedbackKinds[item.review_kind] || groups[item.group];
   return item.review_kind === "uncertain"
     ? label + " · " + feedbackKinds[item.difference_direction] : label;
 }
 
 const reasons = {
+  loss_review: "패배 경기 검토", loss_combat_signal: "교전 추정", multikill: "연속 처치 알림",
   death_wait: "사망·부활 대기", silence: "무음", loss: "패배 경기",
   cancelled: "취소 경기", outside_match: "대기·경기 외 구간",
   style_selected: "스타일 모델 추천", style_omitted: "스타일 모델 제외",
@@ -68,7 +70,8 @@ function queue() {
   const project = state.project;
   if (!project) return [];
   return project.items.filter((item) =>
-    (state.filter === "all" || (item.review_kind || item.group) === state.filter) &&
+    (state.filter === "all" || (item.review_kind || item.group) === state.filter ||
+      (state.filter === "loss_review" && item.reasons.includes("loss_review"))) &&
     (!$("pending-only").checked || !project.decisions[item.id]));
 }
 
@@ -145,6 +148,9 @@ function renderQueue() {
     else if (item.score != null) tags.unshift("추천 " + Math.round(item.score * 100));
     if (ratio !== null) tags.push("캡컷 사용 " + ratio);
     button.append(node("span", "queue-note", tags.join(" · ")));
+    if (item.evidence?.length) button.append(node("span", "queue-evidence",
+      item.evidence.slice(0,2).map((entry) => entry.text).join(" · ")));
+
     button.addEventListener("click", () => selectItem(item, true));
     const row = document.createElement("li");
     row.append(button);
@@ -173,6 +179,8 @@ function renderQueue() {
     (project?.review_only ? " · 판정에 도움이 될 순서" : " · 높은 우선순위 " + high + "개");
   $("play-priority").disabled = !state.sequence && !(project && nextPriority());
   $("play-priority").textContent = state.sequence ? "■ 순차 재생 중지" : "▶ 우선순위 재생";
+  document.querySelector('[data-filter="loss_review"]').hidden = !state.project?.items.some(
+    (item) => item.reasons.includes("loss_review"));
   for (const filter of document.querySelectorAll("[data-filter]")) {
     filter.setAttribute("aria-pressed", String(filter.dataset.filter === state.filter));
   }
@@ -198,6 +206,11 @@ function renderSelection() {
   $("mode-exact").disabled = !item;
   $("mode-source").disabled = !item;
   renderContext();
+  const evidence = item?.evidence ?? [];
+  $("clip-evidence").hidden = !item || item.group === "exclude";
+  $("clip-evidence-list").replaceChildren(...(evidence.length
+    ? evidence.map((row) => node("li", "", timecode(row.time) + " · " + row.text))
+    : [node("li", "muted", "이 클립에 저장된 화면·음성 근거가 없습니다.")]));
   $("mode-capcut").disabled = !item?.capcut_kept?.length;
   $("reasons").replaceChildren(...(item?.reasons || []).map((reason) => node("span", "reason", reasons[reason] || reason)));
   const ratio = item ? capcutPercent(item) : null;
@@ -360,6 +373,7 @@ function nextPriority(after = null) {
   const items = state.project.items;
   const later = items.slice(after ? items.indexOf(after) + 1 : 0);
   return later.find((item) => item.group === "priority" && !state.project.decisions[item.id] &&
+    (state.filter !== "loss_review" || item.reasons.includes("loss_review")) &&
     (!state.project.review_only || state.filter === "all" || item.review_kind === state.filter));
 }
 
@@ -436,6 +450,7 @@ async function save(choice, adjustment = null) {
     });
     project.decisions = result.decisions;
     project.timeline = result.timeline;
+    refreshMetrics(project);
     if (state.project === project) renderTimeline();
     if (state.project === project && state.item === item) {
       if (choice === "boundary") closeBoundary();
@@ -628,7 +643,13 @@ async function openProject(id) {
   try {
     const project = await request("/api/projects/" + id);
     if (loadId !== state.loadId) return;
+    stopReviewClock();
     state.project = project;
+    metrics = null;
+    renderMetrics();
+    refreshMetrics(project);
+    $("caption-show-all").checked = false;
+    $("caption-show-all-label").hidden = true;
     $("caption-review").hidden = true;
     $("caption-batch-actions").hidden = true;
     $("caption-batch-status").textContent = "";
@@ -780,7 +801,7 @@ function markCaptionSaved(entry, record) {
 function captionRow(row, project) {
   const card = node("article", "caption-row", "");
   const markup = node("p", "muted", timecode(row.start) + " – " + timecode(row.end) +
-    (row.reasons.length ? " · " + row.reasons.join(" · ") : ""));
+    (row.reasons.length ? " · " + row.reasons.join(" · ") : " · 기존 검토 목록 밖"));
   const input = node("textarea", "", "");
   input.setAttribute("aria-label", "수정 자막");
   input.value = row.corrected || row.text;
@@ -792,7 +813,7 @@ function captionRow(row, project) {
   const save = node("button", "small-button", "수정 저장");
   const exclude = node("button", "small-button", row.excluded ? "제외 취소" : "자막 제외");
   const status = node("span", "", row.excluded ? "제외됨" : row.corrected ? "저장됨" : "");
-  const entry = {row, check, input, save, exclude, options, status,
+  const entry = {row, card, check, input, save, exclude, options, status,
                  excluded: Boolean(row.excluded), saved: Boolean(row.corrected || row.excluded), saving: false};
   captionRows.push(entry);
   label.hidden = row.suggestions.length === 0;
@@ -815,6 +836,7 @@ function captionRow(row, project) {
       const saved = await request("/api/projects/" + project.id + "/caption-decision",
                                   jsonPost({id: row.id, corrected: input.value}));
       markCaptionSaved(entry, saved);
+      refreshMetrics(project);
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -829,6 +851,7 @@ function captionRow(row, project) {
       const record = await request("/api/projects/" + project.id + "/caption-decision",
                                    jsonPost({id: row.id, excluded: !entry.excluded}));
       markCaptionSaved(entry, record);
+      refreshMetrics(project);
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -864,6 +887,7 @@ async function applyCaptionBatch(selectedOnly) {
       const saved = result.applied[entry.row.id] || result.skipped[entry.row.id];
       if (saved) markCaptionSaved(entry, saved);
     }
+    refreshMetrics(project);
     const skipped = Object.keys(result.skipped).length;
     status.textContent = Object.keys(result.applied).length + "줄 저장 · SRT 갱신" +
       (skipped ? " · 이미 저장된 " + skipped + "줄 유지" : "");
@@ -909,6 +933,7 @@ $("start-captions").addEventListener("click", async () => {
   const project = state.project;
   if (!project || project.review_only || captionBusy || captionBatchBusy || state.saving) return;
   captionBusy = true;
+  syncReviewClock();
   renderCaptionActions();
   renderQueue();
   const status = $("caption-status");
@@ -925,10 +950,13 @@ $("start-captions").addEventListener("click", async () => {
       (result.trimmed_game ? " · 혼합 " + result.trimmed_game + "줄 일부 제외" : "");
     const view = $("caption-review");
     captionRows = [];
+    $("caption-show-all-label").hidden = !(result.all_rows?.length);
+    $("caption-show-all").checked = false;
     $("caption-batch-actions").hidden = !result.rows.some((row) => row.suggestions.length);
     $("caption-batch-status").textContent = "";
-    view.replaceChildren(...result.rows.map((row) => captionRow(row, project)));
-    view.hidden = result.rows.length === 0;
+    view.replaceChildren(...(result.all_rows || result.rows).map((row) => captionRow(row, project)));
+    renderCaptionVisibility();
+    refreshMetrics(project);
     $("caption-download").href = "/api/projects/" + project.id + "/captions.srt";
     $("caption-download").hidden = result.total === 0;
     $("caption-export").hidden = result.origin !== "capcut";
@@ -937,10 +965,131 @@ $("start-captions").addEventListener("click", async () => {
     if (state.project === project) status.textContent = error.message;
   } finally {
     captionBusy = false;
+    syncReviewClock();
     renderCaptionActions();
     renderQueue();
   }
 });
+
+function renderCaptionVisibility() {
+  const all = $("caption-show-all").checked;
+  for (const entry of captionRows) entry.card.hidden = !all && entry.row.flagged === false && !entry.saved;
+  $("caption-review").hidden = !captionRows.some((entry) => !entry.card.hidden);
+}
+
+$("caption-show-all").addEventListener("change", renderCaptionVisibility);
+
+let metrics = null;
+let reviewClock = null;
+let lastClockSave = 0;
+let metricVersion = 0;
+let elapsedClock = (clock) => clock.elapsed +
+  (clock.since === null ? 0 : (performance.now() - clock.since) / 1000);
+
+function renderMetrics() {
+  $("review-metrics").hidden = !state.project;
+  function set(id, value, unit) {
+    $(id).textContent = value == null ? "—" : value.toFixed(unit === "초" ? 1 : 0) + unit;
+  }
+  set("metric-restore", metrics?.cuts?.restored_seconds, "초");
+  set("metric-trim", metrics?.cuts?.trimmed_seconds, "초");
+  set("metric-caption-adopted", metrics?.captions?.suggestion, "건");
+  set("metric-caption-manual", metrics?.captions?.manual, "건");
+  set("metric-caption-missed", metrics?.captions?.missed, "건");
+  for (const mode of ["cut", "caption"]) {
+    let seconds = metrics?.time?.[mode];
+    if (reviewClock?.mode === mode) seconds = Math.max(seconds || 0, reviewClock.base + elapsedClock(reviewClock));
+    $("metric-" + mode + "-time").textContent = seconds == null ? "—" : timecode(Math.floor(seconds)).split(".")[0];
+    const label = mode === "cut" ? "컷" : "자막";
+    $("measure-" + mode).textContent = label + " 검토 시간 " + (reviewClock?.mode === mode ? "정지" : "시작");
+  }
+  const capcut = metrics?.capcut;
+  $("metric-capcut").hidden = !capcut;
+  if (capcut) $("metric-capcut").textContent = "연결된 캡컷 저장본 · 다시 넣음 " +
+    capcut.restored_seconds.toFixed(1) + "초 · 추가로 자름 " + capcut.trimmed_seconds.toFixed(1) + "초";
+  $("measure-caption").disabled = Boolean(state.project?.review_only || captionBusy);
+  const prior = metrics?.captions?.legacy;
+  $("metrics-note").textContent = (state.project?.review_only ? "학습 검토 대기열의 검토 시간입니다." :
+    "웹에서 저장한 컷 판정 기준 · 타이머는 이 탭이 보일 때만 측정 · 누락은 전체 자막에서 찾아 고치거나 제외한 줄") +
+    (prior ? " · 이전 방식으로 저장된 수정 " + prior + "건은 분류 제외" : "");
+}
+
+async function refreshMetrics(project) {
+  const version = ++metricVersion;
+  try {
+    const result = await request("/api/projects/" + project.id + "/metrics");
+    if (state.project === project && version === metricVersion) {
+      metrics = result;
+      renderMetrics();
+    }
+  } catch (error) {
+    if (state.project === project) $("metrics-note").textContent = "집계 불러오기 실패 · " + error.message;
+  }
+}
+
+function saveReviewClock(clock) {
+  if (!clock) return;
+  const seconds = Math.floor(elapsedClock(clock));
+  if (seconds <= clock.sent) return;
+  clock.sent = seconds;
+  const url = "/api/projects/" + clock.project.id + "/review-time";
+  fetch(url, {...jsonPost({session:clock.id, mode:clock.mode, seconds}), keepalive:true})
+    .then(async (response) => {
+      if (!response.ok) throw new Error("검토 시간을 저장하지 못했습니다.");
+      const totals = await response.json();
+      if (state.project === clock.project && metrics) {
+        for (const mode of ["cut","caption"]) metrics.time[mode] = Math.max(metrics.time[mode],totals[mode]);
+        renderMetrics();
+      }
+    }).catch(() => { clock.sent = 0; });
+}
+
+function stopReviewClock() {
+  if (!reviewClock) return;
+  const clock = reviewClock;
+  clock.elapsed = elapsedClock(clock);
+  clock.since = null;
+  reviewClock = null;
+  saveReviewClock(clock);
+  renderMetrics();
+}
+
+function toggleReviewClock(mode) {
+  const project = state.project;
+  if (!project) return;
+  const alreadyRunning = reviewClock?.mode === mode;
+  const nextBase = metrics?.time?.[mode] ?? 0;
+  stopReviewClock();
+  if (alreadyRunning) return;
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) =>
+    value.toString(16).padStart(2,"0")).join("");
+  reviewClock = {id, mode, project, elapsed:0, since:document.hidden ? null : performance.now(), base:nextBase, sent:0};
+  lastClockSave = performance.now();
+  renderMetrics();
+}
+
+for (const mode of ["cut","caption"]) {
+  $("measure-" + mode).addEventListener("click", () => toggleReviewClock(mode));
+}
+function syncReviewClock() {
+  const clock = reviewClock;
+  if (!clock) return;
+  clock.elapsed = elapsedClock(clock);
+  clock.since = document.hidden || (clock.mode === "caption" && captionBusy) ? null : performance.now();
+  saveReviewClock(clock);
+  renderMetrics();
+}
+
+document.addEventListener("visibilitychange", syncReviewClock);
+window.addEventListener("pagehide", () => saveReviewClock(reviewClock));
+setInterval(() => {
+  if (!reviewClock || document.hidden) return;
+  if (performance.now() - lastClockSave >= 8000) {
+    saveReviewClock(reviewClock);
+    lastClockSave = performance.now();
+  }
+  renderMetrics();
+}, 1000);
 
 async function start() {
   renderSelection();
