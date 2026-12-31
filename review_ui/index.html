@@ -23,6 +23,27 @@
       <div class="progress-set"><span id="progress-text">0 / 0 판정</span><progress id="progress" value="0" max="1"></progress></div>
     </section>
 
+    <section id="review-metrics" class="panel review-metrics" aria-labelledby="review-metrics-title" hidden>
+      <div class="metrics-heading">
+        <h2 id="review-metrics-title">컷·자막 검토 집계</h2>
+        <div>
+          <button id="measure-cut" class="small-button">컷 검토 시간 시작</button>
+          <button id="measure-caption" class="small-button">자막 검토 시간 시작</button>
+        </div>
+      </div>
+      <dl>
+        <div><dt>자동 컷에서 다시 넣음</dt><dd id="metric-restore">—</dd></div>
+        <div><dt>자동 컷에서 추가로 자름</dt><dd id="metric-trim">—</dd></div>
+        <div><dt>컷 검토 시간</dt><dd id="metric-cut-time">—</dd></div>
+        <div><dt>자막 검토 시간</dt><dd id="metric-caption-time">—</dd></div>
+        <div><dt>제안 채택</dt><dd id="metric-caption-adopted">—</dd></div>
+        <div><dt>직접 수정</dt><dd id="metric-caption-manual">—</dd></div>
+        <div><dt>검토에서 놓친 자막</dt><dd id="metric-caption-missed">—</dd></div>
+      </dl>
+      <p id="metric-capcut" class="muted" hidden></p>
+      <p id="metrics-note" class="muted" role="status"></p>
+    </section>
+
     <section class="panel workflow" aria-label="편집 작업">
       <label>원본 MP4 <input id="upload-video" type="file" accept="video/mp4,.mp4"></label>
       <button id="start-upload" class="small-button">영상 업로드 후 1차 컷편집</button>
@@ -41,6 +62,7 @@
         <button id="caption-apply-all" class="small-button">전체 제안 적용</button>
         <span id="caption-batch-status" role="status"></span>
       </div>
+      <label id="caption-show-all-label" hidden><input id="caption-show-all" type="checkbox"> 전체 자막에서 놓친 줄 찾기</label>
       <div id="caption-review" hidden></div>
     </section>
 
@@ -76,6 +98,7 @@
             <button data-filter="all" aria-pressed="true">전체</button>
             <button data-filter="priority" aria-pressed="false">높은 우선순위</button>
             <button data-filter="exclude" aria-pressed="false">제외 후보</button>
+            <button data-filter="loss_review" aria-pressed="false" hidden>패배 경기 장면</button>
           </div>
           <div class="tokens" id="feedback-filters" aria-label="편집 차이 필터" hidden>
             <button data-filter="all" aria-pressed="true">전체</button>
@@ -119,6 +142,10 @@
           <div id="reasons" class="reason-list"></div>
         </div>
 
+        <section id="clip-evidence" class="panel clip-evidence" aria-labelledby="clip-evidence-title" hidden>
+          <h3 id="clip-evidence-title">이 클립의 추천 근거</h3>
+          <ul id="clip-evidence-list"></ul>
+        </section>
         <div class="context-row">
           <button id="extend-before" class="small-button">← 앞 10초 더</button>
           <div class="context-timeline">

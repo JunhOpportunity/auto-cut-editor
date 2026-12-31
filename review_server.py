@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from capcut_export import edit_intervals, export_capcut
 from capcut_parser import merge_intervals, parse_draft
+from clip_evidence import ClipEvidence
 from cut_gaps import subtract_intervals
 from dataset_builder import resolve_source
 from highlight_candidates import intersection, interval_seconds
@@ -34,7 +35,7 @@ STATIC = {
     "/review.js": ("review.js", "text/javascript; charset=utf-8"),
 }
 BYTE_RANGE = re.compile(r"bytes=(\d*)-(\d*)")
-PROJECT_ROUTE = re.compile(r"/api/projects/([a-zA-Z0-9_-]+)(?:/(video|decision|export|budget|labels|captions|caption-decision|caption-batch|caption-export|captions[.]srt))?")
+PROJECT_ROUTE = re.compile(r"/api/projects/([a-zA-Z0-9_-]+)(?:/(video|decision|export|budget|labels|captions|caption-decision|caption-batch|caption-export|metrics|review-time|captions[.]srt))?")
 
 
 @dataclass
@@ -75,6 +76,7 @@ def spans_for_review(spans, duration):
 def disagreement_items(report, capcut_kept):
     model = spans_for_review(report["model_kept"], report["duration_seconds"])
     items = []
+    evidence = ClipEvidence(report)
     for order, row in enumerate(report["review_candidates"], 1):
         span = spans_for_review([[row["start_seconds"], row["end_seconds"]]], report["duration_seconds"])
         start, end = span[0]
@@ -84,7 +86,7 @@ def disagreement_items(report, capcut_kept):
             "id": f"feedback-{round(start * 1e6)}-{round(end * 1e6)}",
             "group": "priority", "start": start, "end": end, "reasons": [],
             "review_kind": row["kind"], "difference_direction": row["direction"],
-            "review_order": order, "score": row["model_score"],
+            "review_order": order, "score": row["model_score"], "evidence": evidence.between(start,end),
             "capcut_kept": manual, "model_kept": automatic,
             "capcut_kept_seconds": None if manual is None else interval_seconds(manual),
             "model_kept_seconds": interval_seconds(automatic),
@@ -103,6 +105,7 @@ def make_items(report, capcut_kept):
     exclude_spans = spans_for_review(report["exclusion_candidates"], duration)
 
     items = []
+    evidence = ClipEvidence(report)
     for group, spans in (("priority", priority_spans), ("review", review_spans), ("exclude", exclude_spans)):
         for start, end in spans:
             interval = [[start, end]]
@@ -124,6 +127,7 @@ def make_items(report, capcut_kept):
                 "id": f"{group}-{round(start * 1000000)}-{round(end * 1000000)}",
                 "group": group, "start": start, "end": end,
                 "reasons": list(dict.fromkeys(reasons)),
+                "evidence": evidence.between(start,end) if group != "exclude" else [],
                 "capcut_kept": None if capcut_kept is None else intersection(interval, capcut_kept),
                 "capcut_kept_seconds": None,
             }
@@ -383,6 +387,14 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     self.wfile.write(data)
             except (ValueError, OSError, KeyError) as error:
                 self.send_json(400, {"error": str(error)}, head)
+        elif match[2] == "metrics":
+            from review_metrics import overview
+            try:
+                with self.server.decision_lock:
+                    result = overview(project, read_decisions(project))
+                self.send_json(200, result, head)
+            except (ValueError, OSError, KeyError) as error:
+                self.send_json(400, {"error": str(error)}, head)
         elif match[2] == "labels":
             try:
                 self.send_json(200, scene_labels(project, read_decisions(project)), head)
@@ -453,11 +465,11 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return
         match = PROJECT_ROUTE.fullmatch(path)
         project = self.server.projects.get(match[1]) if match and match[2] in (
-            "decision", "export", "budget", "captions", "caption-decision", "caption-batch", "caption-export") else None
+            "decision", "export", "budget", "captions", "caption-decision", "caption-batch", "caption-export", "review-time") else None
         if project is None:
             self.send_json(404, {"error": "판정 경로를 찾지 못했습니다."})
             return
-        if project.review_only and match[2] != "decision":
+        if project.review_only and match[2] not in ("decision", "review-time"):
             self.send_json(403, {"error": "학습용 검토 대기열에서는 판정만 저장할 수 있습니다."})
             return
         if match[2] == "export":
@@ -472,6 +484,12 @@ class ReviewHandler(BaseHTTPRequestHandler):
             if self.headers.get_content_type() != "application/json" or not 0 < size <= limit:
                 raise ValueError("잘못된 판정 요청입니다.")
             body = json.loads(self.rfile.read(size))
+            if match[2] == "review-time":
+                from review_metrics import save_time
+                with self.server.decision_lock:
+                    result = save_time(project, body["session"], body["mode"], body["seconds"])
+                self.send_json(200, result)
+                return
             if match[2] == "captions":
                 from web_captions import review
                 with self.server.decision_lock:

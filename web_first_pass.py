@@ -1,12 +1,16 @@
 """Analyze a locally uploaded MP4 using the saved editing models."""
-import json
 import math
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from capcut_parser import merge_intervals
+from chat_reactions import CHAT_ROI
+from clip_evidence import collect_upload_evidence
+from config import ROI
 from cut_gaps import subtract_intervals
 from hard_negative_review import gameplay_marks
+from loss_review import add_loss_review
 from match_first_pass import plan_for_matches
 from match_tracker import MatchTracker
 from objective_flow import flow_plan
@@ -23,8 +27,32 @@ FPS = .75
 
 
 def scan(video, start, end):
-    with ScreenDetector() as detector, frames(video, FPS, start, end) as sampled:
+    detector = ScreenDetector()
+    detector.regions.update(clip_chat=CHAT_ROI, clip_notice=(.36,.51,.65,.76), clip_death=ROI["kill_feed"])
+    with detector, frames(video, FPS, start, end) as sampled:
         return [(time, *detector.detect(frame)) for time, frame in sampled]
+
+
+def reaction_quotes(video, audio, plan, status):
+    from highlight_candidates import intersection
+    from web_captions import transcribe
+
+    cues = sorted(audio["review_cues"], key=lambda row:(row["evidence"] != "laughter", row["start_seconds"]))
+    chosen = []
+    for row in cues:
+        a = max(0, row["start_seconds"]-4)
+        b = min(plan["duration_seconds"], row["end_seconds"]+2)
+        if intersection([[a,b]],plan["keep_for_first_pass"]) and not intersection([[a,b]],chosen):
+            chosen = merge_intervals(chosen + [[a,b]])
+            if len(chosen) >= 12:
+                break
+    if not chosen:
+        return []
+    try:
+        return transcribe([(video,a,b,a) for a,b in chosen],lambda message: status("리액션 근거 · "+message))
+    except (ValueError,OSError,subprocess.CalledProcessError):
+        status("음성 전사를 사용할 수 없어 확인된 화면·음향 근거만 저장")
+        return []
 
 
 def make_plan(video, result, status):
@@ -68,9 +96,18 @@ def make_plan(video, result, status):
     marks = gameplay_marks((time, [row["text"] for row in lines.get("queue", [])])
                            for index,(time, lines) in enumerate(records) if index % 2 == 0)
     plan = flow_plan(read(style/"objective-flow-calibration/model.json"), features, marks, refined)
-    if not plan["keep_for_first_pass"]:
-        raise ValueError("현재 편집 기준으로 남길 경기 장면이 없습니다.")
+    status("채팅·교전 알림과 리액션 근거를 정리하는 중")
+    speech = reaction_quotes(video, audio, plan, status)
+    plan["recommendation_evidence"] = collect_upload_evidence(records, analysis, speech)
     plan["exclusion_candidates"] = subtract_intervals(plan["scope"], merge_intervals(plan["keep_for_first_pass"]))
+    scene_model = style / "0718-learning/scene-model.json"
+    if scene_model.is_file():
+        model = read(scene_model)
+        if video.resolve() not in {Path(row["video"]).resolve() for row in model["training"]}:
+            plan = add_loss_review(plan, features, audio, hud, marks,
+                                   read(style / "objective-flow-calibration/budget-model.json"), model)
+    if not plan["keep_for_first_pass"] and not plan.get("loss_review_candidates"):
+        raise ValueError("현재 편집 기준으로 남길 경기 장면이나 패배 경기 검토 후보가 없습니다.")
     prior_export = ROOT / "output/full-first-pass/1228-auto-edit/export.json"
     if prior_export.is_file():
         project = Path(read(prior_export)["folder"])

@@ -210,6 +210,7 @@ def review(project, decisions, progress):
             cue["export_text"] = speech
         filtered.append(cue)
 
+    all_rows = []
     for i, cue in enumerate(filtered):
         reasons, suggestions = options_for(cue, lexicon, fixes)
         flag = verified_flags.get((cue["start"], cue["text"]))
@@ -228,30 +229,37 @@ def review(project, decisions, progress):
         suggestions = [clean_suggestion(without_game_callouts(suggestion)[0]) for suggestion in suggestions]
         suggestions = [option for option in dict.fromkeys(suggestions)
                        if any(char.isalnum() for char in option) and option != cue["text"]]
+        stored = saved.get(cue["id"], {})
+        row = {**cue, "before": filtered[i-1]["text"] if i else "",
+               "after": filtered[i+1]["text"] if i+1 < len(filtered) else "",
+               "reasons": reasons, "suggestions": suggestions, "flagged": bool(reasons),
+               "corrected": stored.get("corrected"), "excluded": stored.get("excluded", False),
+               "missed": stored.get("missed", False)}
+        all_rows.append(row)
         if reasons or cue["id"] in saved:
-            review_rows.append({**cue, "before": filtered[i-1]["text"] if i else "",
-                                "after": filtered[i+1]["text"] if i+1 < len(filtered) else "",
-                                "reasons": reasons, "suggestions": suggestions,
-                                "corrected": saved.get(cue["id"], {}).get("corrected"),
-                                "excluded": saved.get(cue["id"], {}).get("excluded", False)})
-    document = dict(origin=origin, cues=filtered, rows=review_rows,
+            review_rows.append(row)
+    document = dict(origin=origin, cues=filtered, rows=review_rows, all_rows=all_rows,
                     excluded_game_captions=removed, trimmed_game_captions=mixed, total=len(cues))
     write(project.report_path.with_name("caption-review.json"),document)
     refresh_srt(project)
-    return {"origin":origin, "total":len(cues), "rows":review_rows, "export_total":len(filtered),
+    return {"origin":origin, "total":len(cues), "rows":review_rows, "export_total":len(filtered), "all_rows":all_rows,
             "excluded_game":len(removed), "trimmed_game":len(mixed)}
 
 
 def correction_record(cue, corrected, origin):
     if not isinstance(corrected, str) or not corrected.strip() or len(corrected) > 1000:
         raise ValueError("수정 자막을 1~1000자로 입력하세요.")
-    return {"original": cue["text"], "corrected": corrected.strip(),
-            "start": cue["start"], "end": cue["end"], "origin": origin}
+    normalized = corrected.strip()
+    adopted = normalized in cue.get("suggestions", [])
+    return {"original": cue["text"], "corrected": normalized,
+            "start": cue["start"], "end": cue["end"], "origin": origin,
+            "method": "suggestion" if adopted else "manual",
+            "missed": not cue.get("flagged", True) and normalized != cue["text"]}
 
 
 def save_correction(project, cue_id, corrected):
     review = read(project.report_path.with_name("caption-review.json"))
-    cue = next((row for row in review["rows"] if row["id"] == cue_id), None)
+    cue = next((row for row in review.get("all_rows", review["rows"]) if row["id"] == cue_id), None)
     if cue is None:
         raise ValueError("현재 검토 목록에서 자막을 찾을 수 없습니다.")
     path = project.report_path.with_name("caption-fixes.json")
@@ -266,7 +274,7 @@ def set_caption_excluded(project, cue_id, excluded):
     if type(excluded) is not bool:
         raise ValueError("제외 상태가 올바르지 않습니다.")
     review = read(project.report_path.with_name("caption-review.json"))
-    cue = next((row for row in review["rows"] if row["id"] == cue_id), None)
+    cue = next((row for row in review.get("all_rows", review["rows"]) if row["id"] == cue_id), None)
     if cue is None:
         raise ValueError("현재 검토 목록에서 자막을 찾을 수 없습니다.")
     path = project.report_path.with_name("caption-fixes.json")
@@ -274,7 +282,9 @@ def set_caption_excluded(project, cue_id, excluded):
     item = saved.get(cue_id, {"original": cue["text"], "start": cue["start"],
                              "end": cue["end"], "origin": review["origin"]})
     if excluded or item.get("corrected"):
-        saved[cue_id] = {**item, "excluded": excluded}
+        saved[cue_id] = {**item, "excluded": excluded,
+                         "missed": (excluded or item.get("corrected") != cue["text"])
+                         and not cue.get("flagged", True)}
     else:
         saved.pop(cue_id, None)
     write(path, saved)
